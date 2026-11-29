@@ -215,6 +215,15 @@ async function rawJoin(port: number, query: string, realIp: string = nextIp()): 
   return { welcome, sock };
 }
 
+/** Send one masked JSON text frame (client → server frames must be masked) over a rawJoin socket. */
+function rawSend(sock: net.Socket, obj: unknown): void {
+  const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+  if (payload.length >= 126) throw new Error('rawSend: small frames only');
+  const mask = randomBytes(4);
+  const masked = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
+  sock.write(Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, masked]));
+}
+
 const inviteQuery = (token: string): string => `app=filetransfer&create=1&codeType=invite&room=${token}`;
 const wordJoin = (word: string): string => `app=filetransfer&room=${word}&codeType=word`;
 const tokenJoin = (token: string): string => `app=filetransfer&room=${token}&codeType=token`;
@@ -409,10 +418,16 @@ describe('invite room: one room, two names', () => {
 
   it('kick frees the seat by itself — even when the kicked peer never completes its close', async () => {
     const { a, token, word } = await createInvite(PORT);
-    const { welcome: bw } = await rawJoin(PORT, wordJoin(word));
+    const { welcome: bw, sock } = await rawJoin(PORT, wordJoin(word));
     await a.waitFor('peer-joined');
     a.send({ type: 'kick', peerId: bw.selfId });
     expect(await a.waitFor('peer-left')).toMatchObject({ peerId: bw.selfId });
+
+    // The kicked socket is still open on the wire (it never answered the close), but it is no longer
+    // a member: what it sends now must not reach the creator.
+    rawSend(sock, { type: 'signal', to: (await a.waitFor('welcome')).selfId, data: 'after-kick' });
+    await sleep(300);
+    expect(a.count('signal')).toBe(0);
 
     const c = client(PORT, tokenJoin(token));
     await c.waitFor('welcome');
