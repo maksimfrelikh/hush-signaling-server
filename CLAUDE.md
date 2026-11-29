@@ -40,9 +40,10 @@ Node + `ws`) and the config of the TURN relay (`deploy/turn/`). Start with [READ
   relay, and granting one makes the host a TCP proxy for anyone who mints a credential from the
   public `/ws`. `check-template.sh` proves the refusal (442) and, as a negative control, that the
   same config without the line grants one; `install.sh` re-checks it on the host after a restart.
-- The managed-room rules (TTL until connected, 1:1 seat caps for word, token and invite rooms, the
-  invite room's two names — a token key plus a word in `aliases` — freed together, the two per-IP
-  attempt budgets, join-or-create token rooms) are explained in the header comments of
+- The managed-room rules (the rendezvous TTL, 1:1 seat caps for word, token and invite rooms, the
+  invite room's two names — a token key plus a word in `aliases` — freed together, creator rights
+  bound to the creator's socket (`destroy`, `kick`), the two per-IP attempt budgets, join-or-create
+  token rooms) are explained in the header comments of
   `signaling-server.js`; keep those comments true when the code changes.
 
 ## Tests

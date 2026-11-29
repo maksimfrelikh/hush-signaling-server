@@ -21,8 +21,10 @@ apart on purpose — it is meant to end up under a different operator.
 
 ## Apps and rendezvous
 
-`filetransfer` (hushsend) — every room is *managed*: it expires a TTL after it comes into being if
-nobody connects (`room-closed`, close 4010, every name of the room is freed), and attempts are
+`filetransfer` (hushsend) — every room is *managed*: it closes at a TTL (`room-closed`, close 4010,
+every name of the room is freed) — the 4-digit lobby after a stretch with no new join, the `word`,
+`token` and `invite` rooms at their TTL from creation whether or not the pair has connected (a live
+P2P channel is not affected, only signaling closes) — and attempts are
 rate-limited per IP in two independent budgets (close 4011): joins by a guessable code — 4 digits or a
 word — 60/min (`IP_RL_MAX`); creates of any room and joins by token 120/min (`IP_CREATE_RL_MAX`).
 
@@ -50,16 +52,24 @@ JSON text frames on `wss://<host>/ws?app=<id>&…`:
   The room is joined only by the existing paths: `room=<word>&codeType=word` or
   `room=<token>&codeType=token` (which finds the invite room instead of opening a new one). A third
   arrival by either name gets 4002. A token that already names a room → 4012; no free word → 4005.
-  Destroy (creator only), the TTL, and the last socket leaving free both names.
+  Destroy (creator only), the TTL, and the last socket leaving free both names. `destroy` frees them
+  at once; a plain socket close frees them only when the server has seen the close, so a create with
+  the same token right after a close may still get 4012 — to free the names synchronously, the creator
+  sends `destroy` before closing its socket.
 - server → peer: `welcome {selfId, room, peers: [{id, joinedAt}]}`, `peer-joined {peerId, joinedAt[, via]}`,
   `peer-left {peerId}`, `room-closed {reason}`, `turn-credentials {urls, username, credential, ttl}`.
   `via: 'word' | 'token'` — only in an invite room and only to its creator: which name the newcomer
   used. A UX hint from an untrusted server, never something to authenticate by.
 - peer → server: `signal {to, data}` (delivered as `signal {from, data}` — the server sets `from`),
-  `turn-request`, `destroy` (managed rooms).
+  `turn-request`, `destroy` (managed rooms), `kick {peerId}` (managed 1:1 rooms: `word`, `token`,
+  `invite`). `destroy` and `kick` are honoured only from the socket that created the room (the first
+  arrival for a join-or-create token) and only while it is open; anything else is silently ignored.
+  `kick` closes the named peer with 4013 `removed` and frees its seat at once — the creator gets
+  `peer-left {peerId}`, the room, its names and its TTL stay — so after a failed attempt the creator
+  can let the next arrival in. In a 4-digit lobby `kick` is ignored.
 - close codes: 4000 unknown app · 4001 bad room · 4002 room full · 4003 origin not allowed · 4005 no
   free rooms / server busy · 4006 too many connections · 4007 too many from your network · 4008 rate
-  limit · 4009 room not found · 4010 expired · 4011 too many attempts · 4012 token taken.
+  limit · 4009 room not found · 4010 expired · 4011 too many attempts · 4012 token taken · 4013 removed (kicked by the creator).
 
 The hushsend client validates every frame with zod (`src/types/protocol.ts` there). Client and server
 share no code on purpose, so **a protocol change lands in both repositories in the same pass.**

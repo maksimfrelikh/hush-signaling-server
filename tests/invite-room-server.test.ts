@@ -14,6 +14,9 @@ import { randomBytes } from 'node:crypto';
  * ends (destroy, TTL, the last socket leaving) frees BOTH names; the cases below prove it by
  * behaviour: the word no longer joins (4009) and the token can be taken by a new invite again.
  *
+ * Also here: the creator's `kick` (frees the one seat of a 1:1 room without ending it), creator rights
+ * bound to the creator's socket, and the defaults the server starts with.
+ *
  * Each concern spawns its OWN signaling server (own port + env, 8104–8108) and drives it with Node's
  * global WebSocket (undici), which lets us set the Origin the server requires and a fake X-Real-IP.
  */
@@ -60,6 +63,27 @@ class TestClient {
     });
   }
 
+  /** Wait for the n-th (1-based) frame whose `type` matches; rejects on timeout. */
+  waitForNth(type: string, n: number, timeoutMs = 3000): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const start = Date.now();
+      const id = setInterval(() => {
+        const hits = this.messages.filter((m) => m.type === type);
+        if (hits.length >= n) {
+          clearInterval(id);
+          resolve(hits[n - 1]);
+        } else if (Date.now() - start > timeoutMs) {
+          clearInterval(id);
+          reject(new Error(`timeout waiting for '${type}' #${n}`));
+        }
+      }, 20);
+    });
+  }
+
+  count(type: string): number {
+    return this.messages.filter((m) => m.type === type).length;
+  }
+
   /** Wait for the socket to close; rejects on timeout. */
   waitClose(timeoutMs = 3000): Promise<{ code: number; reason: string }> {
     return new Promise((resolve, reject) => {
@@ -91,8 +115,10 @@ class TestClient {
 }
 
 const live: TestClient[] = [];
+const rawSockets: net.Socket[] = [];
 afterEach(() => {
   for (const c of live.splice(0)) c.close();
+  for (const sock of rawSockets.splice(0)) sock.destroy();
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -148,6 +174,45 @@ function client(port: number, query: string, realIp: string = nextIp()): TestCli
   const c = new TestClient(`ws://127.0.0.1:${port}?${query}`, { Origin: ORIGIN, 'X-Real-IP': realIp });
   live.push(c);
   return c;
+}
+
+/**
+ * A bare-bones WebSocket joiner over a raw TCP socket that reads the server's first text frame and
+ * then never answers anything — in particular not a close frame. It stands for a peer that does not
+ * complete the closing handshake, which is what makes "the seat is freed by the kick itself, not by
+ * the kicked socket finishing its close" observable.
+ */
+async function rawJoin(port: number, query: string, realIp: string = nextIp()): Promise<{ welcome: Record<string, unknown>; sock: net.Socket }> {
+  const sock = net.connect(port, '127.0.0.1');
+  rawSockets.push(sock);
+  await new Promise<void>((resolve) => sock.once('connect', () => resolve()));
+  sock.write(
+    `GET /?${query} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+      `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n` +
+      `Origin: ${ORIGIN}\r\nX-Real-IP: ${realIp}\r\n\r\n`,
+  );
+  let buf = Buffer.alloc(0);
+  const welcome = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('raw join: no welcome')), 3000);
+    sock.on('data', (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const frame = buf.subarray(end + 4);
+      if (frame.length < 2) return;
+      let len = frame[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (frame.length < 4) return;
+        len = frame.readUInt16BE(2);
+        off = 4;
+      }
+      if (frame.length < off + len) return;
+      clearTimeout(timer);
+      resolve(JSON.parse(frame.subarray(off, off + len).toString('utf8')));
+    });
+  });
+  return { welcome, sock };
 }
 
 const inviteQuery = (token: string): string => `app=filetransfer&create=1&codeType=invite&room=${token}`;
@@ -321,6 +386,148 @@ describe('invite room: one room, two names', () => {
     expect(new Set(words).size).toBe(words.length);
   });
 
+  it('kick: the creator removes a word joiner (4013), the seat is free at once, a token join gets in with via=token', async () => {
+    const { a, token, word } = await createInvite(PORT);
+    const b = client(PORT, wordJoin(word));
+    const bw = await b.waitFor('welcome');
+    expect((await a.waitFor('peer-joined')).via).toBe('word');
+
+    a.send({ type: 'kick', peerId: bw.selfId });
+    expect(await b.waitClose()).toEqual({ code: 4013, reason: 'removed' });
+    expect(await a.waitFor('peer-left')).toMatchObject({ peerId: bw.selfId });
+    expect(a.count('peer-left')).toBe(1);
+    expect(a.closeEvent).toBeNull();
+
+    const c = client(PORT, tokenJoin(token));
+    const cw = await c.waitFor('welcome');
+    expect((cw.peers as { id: string }[]).length).toBe(1);
+    const second = await a.waitForNth('peer-joined', 2);
+    expect(second).toMatchObject({ peerId: cw.selfId, via: 'token' });
+    await sleep(200);
+    expect(a.count('peer-left')).toBe(1); // no second peer-left when the kicked socket finishes closing
+  });
+
+  it('kick frees the seat by itself — even when the kicked peer never completes its close', async () => {
+    const { a, token, word } = await createInvite(PORT);
+    const { welcome: bw } = await rawJoin(PORT, wordJoin(word));
+    await a.waitFor('peer-joined');
+    a.send({ type: 'kick', peerId: bw.selfId });
+    expect(await a.waitFor('peer-left')).toMatchObject({ peerId: bw.selfId });
+
+    const c = client(PORT, tokenJoin(token));
+    await c.waitFor('welcome');
+    expect(c.closeEvent).toBeNull();
+    expect((await a.waitForNth('peer-joined', 2)).via).toBe('token');
+  });
+
+  it('kick keeps the room and both names: the token stays taken, the word still joins', async () => {
+    const { a, token, word } = await createInvite(PORT);
+    const b = client(PORT, tokenJoin(token));
+    const bw = await b.waitFor('welcome');
+    a.send({ type: 'kick', peerId: bw.selfId });
+    expect((await b.waitClose()).code).toBe(4013);
+
+    expect((await client(PORT, inviteQuery(token)).waitClose()).code).toBe(4012);
+    await client(PORT, wordJoin(word)).waitFor('welcome');
+    expect((await a.waitForNth('peer-joined', 2)).via).toBe('word');
+  });
+
+  it('kick works in word and token rooms too (1:1), and is ignored in a 4-digit lobby', async () => {
+    const w = client(PORT, 'app=filetransfer&create=1&codeType=word');
+    const ww = await w.waitFor('welcome');
+    const wj = client(PORT, wordJoin(ww.room as string));
+    const wjw = await wj.waitFor('welcome');
+    w.send({ type: 'kick', peerId: wjw.selfId });
+    expect((await wj.waitClose()).code).toBe(4013);
+
+    const t = newToken();
+    const t1 = client(PORT, tokenJoin(t));
+    await t1.waitFor('welcome');
+    const t2 = client(PORT, tokenJoin(t));
+    const t2w = await t2.waitFor('welcome');
+    t1.send({ type: 'kick', peerId: t2w.selfId });
+    expect((await t2.waitClose()).code).toBe(4013);
+
+    const r = client(PORT, 'app=filetransfer&create=1');
+    const rw = await r.waitFor('welcome');
+    const rj = client(PORT, `app=filetransfer&room=${rw.room}`);
+    const rjw = await rj.waitFor('welcome');
+    r.send({ type: 'kick', peerId: rjw.selfId });
+    await sleep(400);
+    expect(rj.closeEvent).toBeNull();
+    expect(r.count('peer-left')).toBe(0);
+  });
+
+  it('kick from a non-creator, of an unknown peer, or of oneself is ignored', async () => {
+    const { a, welcome, word } = await createInvite(PORT);
+    const b = client(PORT, wordJoin(word));
+    const bw = await b.waitFor('welcome');
+    b.send({ type: 'kick', peerId: welcome.selfId });
+    a.send({ type: 'kick', peerId: 'no-such-peer' });
+    a.send({ type: 'kick', peerId: welcome.selfId });
+    a.send({ type: 'kick' });
+    await sleep(400);
+    expect(a.closeEvent).toBeNull();
+    expect(b.closeEvent).toBeNull();
+    expect(a.count('peer-left') + b.count('peer-left')).toBe(0);
+    // both still talk
+    b.send({ type: 'signal', to: welcome.selfId, data: 1 });
+    expect(await a.waitFor('signal')).toMatchObject({ from: bw.selfId });
+  });
+
+  it('creator rights end with the creator socket: a later arrival gets no via, and neither peer can destroy or kick', async () => {
+    const { a, token, word } = await createInvite(PORT);
+    const b = client(PORT, tokenJoin(token));
+    const bw = await b.waitFor('welcome');
+    a.close();
+    await a.waitClose();
+    await b.waitFor('peer-left');
+
+    const c = client(PORT, wordJoin(word)); // the room lives on with b inside, under both names
+    const cw = await c.waitFor('welcome');
+    expect(await b.waitFor('peer-joined')).not.toHaveProperty('via');
+
+    c.send({ type: 'destroy' });
+    c.send({ type: 'kick', peerId: bw.selfId });
+    b.send({ type: 'destroy' });
+    b.send({ type: 'kick', peerId: cw.selfId });
+    await sleep(400);
+    expect(b.closeEvent).toBeNull();
+    expect(c.closeEvent).toBeNull();
+    expect(b.count('room-closed') + c.count('room-closed')).toBe(0);
+  });
+
+  it('destroy still works after the joiner has left', async () => {
+    const { a, token, word } = await createInvite(PORT);
+    const b = client(PORT, wordJoin(word));
+    await b.waitFor('welcome');
+    b.close();
+    await a.waitFor('peer-left');
+    a.send({ type: 'destroy' });
+    await sleep(100);
+    await expectBothNamesFree(PORT, word, token);
+  });
+
+  it('re-creating with the same token right after destroy succeeds (destroy frees the names synchronously)', async () => {
+    const { a, token } = await createInvite(PORT);
+    a.send({ type: 'destroy' });
+    a.close();
+    const again = client(PORT, inviteQuery(token));
+    await again.waitFor('welcome');
+    expect(again.closeEvent).toBeNull();
+  });
+
+  it('re-creating right after a plain close either succeeds or gets 4012 (the close may not be seen yet)', async () => {
+    const { a, token } = await createInvite(PORT);
+    a.close();
+    const again = client(PORT, inviteQuery(token));
+    const outcome = await Promise.race([
+      again.waitFor('welcome').then(() => 'welcome'),
+      again.waitClose().then((e) => `close ${e.code}`),
+    ]);
+    expect(['welcome', 'close 4012']).toContain(outcome);
+  });
+
   it('old paths are unchanged: word create, token join-or-create, unknown codeType → 4-digit, no 4-digit join-or-create', async () => {
     const w = client(PORT, 'app=filetransfer&create=1&codeType=word');
     expect((await w.waitFor('welcome')).room).toMatch(/^[a-z]+(-[a-z]+)?$/);
@@ -362,6 +569,25 @@ describe('invite room: TTL from create, never re-armed, frees both names', () =>
     expect((await b.waitFor('room-closed', 1000)).reason).toBe('expired');
     expect(Date.now() - start).toBeLessThan(TTL_MS + 700); // not TTL_MS after the join
     await expectBothNamesFree(PORT, word, token);
+  });
+
+  it('expires with the creator alone in the room, then both names are free', async () => {
+    const { a, word, token } = await createInvite(PORT);
+    expect((await a.waitFor('room-closed', TTL_MS + 2000)).reason).toBe('expired');
+    expect((await a.waitClose()).code).toBe(4010);
+    await expectBothNamesFree(PORT, word, token);
+  });
+
+  it('a kick neither cancels nor re-arms the TTL', async () => {
+    const start = Date.now();
+    const { a, word } = await createInvite(PORT);
+    const b = client(PORT, wordJoin(word));
+    const bw = await b.waitFor('welcome');
+    await sleep(TTL_MS / 3);
+    a.send({ type: 'kick', peerId: bw.selfId });
+    expect((await b.waitClose()).code).toBe(4013);
+    expect((await a.waitFor('room-closed', TTL_MS + 2000)).reason).toBe('expired');
+    expect(Date.now() - start).toBeLessThan(TTL_MS + 700);
   });
 });
 
@@ -426,6 +652,19 @@ describe('two per-IP attempt budgets: guessable-code joins vs creates + token jo
     expect((await client(PORT, 'app=filetransfer&room=0000', IP).waitClose()).code).toBe(4009); // no 4-digit room exists here
   });
 
+  it('create=1&codeType=token and token joins spend the create budget, not the guessable one', async () => {
+    const IP = '203.0.120.4';
+    await client(PORT, 'app=filetransfer&create=1&codeType=token', IP).waitFor('welcome');
+    await client(PORT, 'app=filetransfer&create=1&codeType=token', IP).waitFor('welcome');
+    await client(PORT, tokenJoin(newToken()), IP).waitFor('welcome');
+    await client(PORT, tokenJoin(newToken()), IP).waitFor('welcome');
+    expect((await client(PORT, 'app=filetransfer&create=1&codeType=token', IP).waitClose()).code).toBe(4011);
+    expect((await client(PORT, tokenJoin(newToken()), IP).waitClose()).code).toBe(4011);
+    for (let i = 0; i < JOIN_MAX; i++) {
+      expect((await client(PORT, 'app=filetransfer&room=0000', IP).waitClose()).code).toBe(4009);
+    }
+  });
+
   it('a word join into an invite room spends the guessable budget', async () => {
     const IP = '203.0.120.3';
     const { word } = await createInvite(PORT, newToken()); // from another IP
@@ -433,5 +672,49 @@ describe('two per-IP attempt budgets: guessable-code joins vs creates + token jo
       expect((await client(PORT, 'app=filetransfer&room=0000', IP).waitClose()).code).toBe(4009);
     }
     expect((await client(PORT, wordJoin(word), IP).waitClose()).code).toBe(4011);
+  });
+});
+
+describe('defaults: a server with no overriding env prints the expected [config]', () => {
+  const PORT = 8108;
+  const KNOBS = [
+    'ROOM_TTL_MS', 'WORD_ROOM_TTL_MS', 'TOKEN_ROOM_TTL_MS', 'INVITE_ROOM_TTL_MS', 'MAX_CONNS_PER_IP',
+    'MAX_ROOMS', 'IP_RL_MAX', 'IP_CREATE_RL_MAX', 'IP_RL_WINDOW_MS',
+  ];
+  let server: ChildProcess;
+  let configLine = '';
+  beforeAll(async () => {
+    await assertPortFree(PORT);
+    const env: Record<string, string | undefined> = { ...process.env, NODE_ENV: 'development', HOST: '127.0.0.1', PORT: String(PORT) };
+    for (const k of KNOBS) delete env[k];
+    server = spawn(process.execPath, ['signaling-server.js'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    server.stdout!.setEncoding('utf8');
+    server.stdout!.on('data', (chunk: string) => {
+      out += chunk;
+    });
+    const deadline = Date.now() + 10000;
+    while (!/\[config\][^\n]*\n/.test(out)) {
+      if (Date.now() > deadline) throw new Error(`no [config] line in stdout: ${out}`);
+      await sleep(50);
+    }
+    configLine = /\[config\][^\n]*/.exec(out)![0];
+  });
+  afterAll(() => {
+    server?.kill();
+  });
+
+  it('shows the TTL, cap and budget defaults', () => {
+    const fields = Object.fromEntries(configLine.split(' ').slice(1).map((kv) => kv.split('=') as [string, string]));
+    expect(fields).toMatchObject({
+      roomTtlMs: '630000',
+      inviteRoomTtlMs: '630000',
+      wordRoomTtlMs: '180000',
+      tokenRoomTtlMs: '180000',
+      maxConnsPerIp: '64',
+      maxRooms: '10000',
+      ipRlMax: '60/60000ms',
+      ipCreateRlMax: '120/60000ms',
+    });
   });
 });

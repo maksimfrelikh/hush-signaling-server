@@ -28,9 +28,11 @@
 //         `aliases`, so MAX_ROOMS counts rooms, not names. Every way a room ends frees both names.
 //       Any OTHER codeType silently falls back to the 4-digit room (an old server handed
 //       `codeType=invite` therefore answers with a 4-digit code, which is how a new client tells).
-//     Every filetransfer room is HARDENED (`managed: true` → TTL *until connected* + the per-IP
+//     Every filetransfer room is HARDENED (`managed: true` → a TTL on the rendezvous + the per-IP
 //     attempt rate-limits), self-destructing after a TTL (freeing the code so a leaked/known one
-//     can't be farmed). A 1:1 transfer may fall back to coturn (configured client-side in iceServers).
+//     can't be farmed). Its creator's SOCKET may `destroy` it, and in a 1:1 room `kick` the other
+//     peer (4013) to free the one seat without ending the room — e.g. after a failed attempt by
+//     someone who guessed the word. A 1:1 transfer may fall back to coturn (configured client-side in iceServers).
 //     Lengthen the 4-digit ROOM code (see filetransfer.allocate) if you also want it unfindable.
 //   - clipboard: shared-clipboard mesh. KEEPS the shared-code model (joinMayCreate) — your
 //     own devices type the same code on purpose. NO server fallback (pure P2P + gossip).
@@ -48,6 +50,8 @@
 //                    { type:'peer-joined', peerId[, via:'word'|'token'] } | { type:'peer-left', peerId }
 //                    (`via` only to the creator of an invite room — informational, never authn)
 //   peer  -> server: { type:'signal', to:<id>, data:<opaque> }
+//                    { type:'destroy' } | { type:'kick', peerId } — managed rooms, creator's socket only;
+//                    kick only in 1:1 rooms: closes that peer (4013) and frees its seat, room and names stay
 //   server forwards: { type:'signal', from:<id>, data:<opaque> }
 // Connect URL: ?app=<id>&create=1   (allocate a new room)  OR  ?app=<id>&room=<code> (join)
 //
@@ -104,7 +108,9 @@ const MSG_HARD_LIMIT      = Number(process.env.MSG_HARD_LIMIT)      || 300;  // 
 // strangers out structurally. invite: two seats for its two names TOGETHER, so whichever name the
 // receiver uses, a third arrival by either name is bounced 4002.
 const ONE_TO_ONE_MAX_PEERS = 2;                                              // words + link/QR token + invite: strictly 1:1
-// TTL until connected: a room not used within the window is invalidated and its code freed. AFTER a
+// Rendezvous TTL: when it fires the room is invalidated and its code freed — the 4-digit lobby after
+// ROOM_TTL_MS without a new join, the 1:1 rooms at their TTL from create WHETHER OR NOT the pair has
+// connected (connecting does not cancel the timer; signaling then closes with 4010). AFTER a
 // pair is connected, closing signaling does NOT drop the live P2P DataChannel — the TTL only bounds
 // the PRE-connection rendezvous window (so a 10GB+ transfer can outlive it). The 4-digit, words,
 // token and invite paths keep separate env knobs. The 4-digit lobby is an IDLE timeout (re-armed on
@@ -288,7 +294,7 @@ function clientIp(req) {
 }
 const rooms      = new Map(); // "appId:code" -> Map<peerId, ws>   (an invite room: keyed by its token)
 const aliases    = new Map(); // "appId:word" -> "appId:token" — an invite room's second name
-const roomMeta   = new Map(); // "appId:code" -> { creatorId, timer[, invite: true, aliasKey] } — managed rooms (TTL + creator-destroy)
+const roomMeta   = new Map(); // "appId:code" -> { creatorWs, oneToOne, timer[, invite: true, aliasKey] } — managed rooms (TTL + creator-only destroy/kick)
 const ipCounts   = new Map(); // ip -> live connection count (global per-IP cap)
 const ipAttempts = new Map(); // ip -> { windowStart, count } — per-IP guessable-code join rate (managed apps)
 const ipCreates  = new Map(); // ip -> { windowStart, count } — per-IP create + token-join rate (managed apps)
@@ -409,7 +415,7 @@ wss.on('connection', (ws, req) => {
     // under the token and the word becomes an alias of it; `welcome.room` carries the word.
     if (!cfg.tokenCode.valid(roomParam))             return ws.close(4001, 'bad room');
     key = `${app}:${roomParam}`;
-    if (rooms.has(key) || aliases.has(key))          return ws.close(4012, 'token taken');
+    if (rooms.has(key))                               return ws.close(4012, 'token taken');
     if (rooms.size >= MAX_ROOMS)                      return ws.close(4005, 'server busy');
     code = allocateCode(app, cfg.wordCode.allocate);
     if (code == null)                                 return ws.close(4005, 'no free rooms');
@@ -472,15 +478,17 @@ wss.on('connection', (ws, req) => {
   // CREATOR also learns which name the newcomer used (`via` = its codeType, 'word' or 'token') — a UX
   // hint only: the server is untrusted, so the client must not treat it as proof of anything.
   const inviteMeta = roomMeta.get(key);
-  const inviteCreatorId = inviteMeta && inviteMeta.invite ? inviteMeta.creatorId : null;
+  const inviteCreatorWs = inviteMeta && inviteMeta.invite ? inviteMeta.creatorWs : null;
   for (const peer of peers.values()) {
     const frame = { type: 'peer-joined', peerId: selfId, joinedAt: ws._joinedAt };
-    if (peer._id === inviteCreatorId) frame.via = isWordRoom ? 'word' : 'token';
+    if (peer === inviteCreatorWs) frame.via = isWordRoom ? 'word' : 'token';
     sendJSON(peer, frame);
   }
   peers.set(selfId, ws);
   // Managed-room lifecycle: whoever brought the room into being (CREATE, or the first arrival at a
-  // join-or-create token) is pinned as its creator (only it may destroy the room) and the TTL is
+  // join-or-create token) is pinned as its creator — by SOCKET, not by readable id, so a later peer
+  // that happens to draw the same id inherits nothing — and only that socket may destroy the room or
+  // kick from it; the right is dropped when the creator's socket closes. The TTL is
   // armed so a leaked/known rendezvous can't be guessed against forever. The 4-digit, words, token
   // and invite paths use their own TTL knobs. After connected the client ignores the resulting
   // signaling close (the P2P channel lives on); a reconnecting client still waiting alone simply
@@ -493,7 +501,7 @@ wss.on('connection', (ws, req) => {
   // guessing bound). An invite room's meta also remembers its word, so every teardown frees both.
   if (cfg.managed && created) {
     const ttlMs = isInviteRoom ? INVITE_ROOM_TTL_MS : isWordRoom ? WORD_ROOM_TTL_MS : isTokenRoom ? TOKEN_ROOM_TTL_MS : ROOM_TTL_MS;
-    const meta = { creatorId: selfId, timer: makeTtlTimer(key, ttlMs) };
+    const meta = { creatorWs: ws, oneToOne: is1to1, timer: makeTtlTimer(key, ttlMs) };
     if (isInviteRoom) { meta.invite = true; meta.aliasKey = aliasKey; }
     roomMeta.set(key, meta);
   } else if (cfg.managed && !is1to1) {
@@ -513,11 +521,31 @@ wss.on('connection', (ws, req) => {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }       // binary / garbage -> ignored
     // Creator-only managed-room teardown: free the code + evict the joiner. Honored ONLY from the
-    // socket that created the room (a joiner can't tear down someone else's rendezvous). The
-    // creator's own socket is left open (exceptId) — it manages its own next step client-side.
+    // socket that created the room (a joiner can't tear down someone else's rendezvous, and the
+    // socket of a room already torn down can't reach a NEW room under the same key — its meta holds
+    // another socket). The creator's own socket is left open (exceptId) — it manages its own next
+    // step client-side. closeRoom frees the names synchronously, which a plain socket close does not
+    // (that waits for the closing handshake): a client that wants its names free at once destroys first.
     if (msg.type === 'destroy') {
       const meta = roomMeta.get(ws._roomKey);
-      if (meta && meta.creatorId === selfId) closeRoom(ws._roomKey, 'destroyed', selfId);
+      if (meta && meta.creatorWs === ws) closeRoom(ws._roomKey, 'destroyed', selfId);
+      return;
+    }
+    // Creator-only seat release in a managed 1:1 room (word, token, invite): close the named peer's
+    // socket (4013 'removed') so the one seat is free again — after a failed attempt, a stranger who
+    // guessed the word must not hold it until it leaves on its own. The room, its names and its TTL
+    // are untouched. The seat is freed HERE, synchronously (the creator gets its peer-left now and the
+    // next arrival finds the seat), not when the kicked socket finishes closing. Same gate as destroy;
+    // anything else (not the creator, a lobby, an unknown peerId, oneself) is silently ignored. The
+    // creator still can't choose who comes next — that stays the client's job (PAKE / link secret).
+    if (msg.type === 'kick') {
+      const meta = roomMeta.get(ws._roomKey);
+      if (!meta || meta.creatorWs !== ws || !meta.oneToOne || rooms.get(ws._roomKey) !== peers) return;
+      const target = typeof msg.peerId === 'string' ? peers.get(msg.peerId) : undefined;
+      if (!target || target === ws) return;
+      peers.delete(msg.peerId);
+      for (const peer of peers.values()) sendJSON(peer, { type: 'peer-left', peerId: msg.peerId });
+      target.close(4013, 'removed');
       return;
     }
     // TURN credentials for the Reliable / relay-fallback mode (MANAGED apps only — the file-transfer
@@ -539,6 +567,7 @@ wss.on('connection', (ws, req) => {
       return sendJSON(ws, { type: 'turn-credentials', urls: TURN_URLS, username, credential, ttl: TURN_CRED_TTL_S });
     }
     if (msg.type !== 'signal' || !msg.to || msg.to === selfId) return;
+    if (peers.get(selfId) !== ws) return;                     // kicked: no longer a member, nothing to relay
     const target = peers.get(msg.to);                        // only peers in THIS room are addressable
     if (!target || target.readyState !== target.OPEN) return;
     sendJSON(target, { type: 'signal', from: selfId, data: msg.data }); // server sets `from` (no spoofing)
@@ -546,8 +575,15 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     const n = (ipCounts.get(ip) || 1) - 1;
     if (n <= 0) ipCounts.delete(ip); else ipCounts.set(ip, n);
-    peers.delete(selfId);
-    for (const peer of peers.values()) sendJSON(peer, { type: 'peer-left', peerId: selfId });
+    // A kicked socket was already taken out of the room (and its peer-left sent) by the kick; its id
+    // may even belong to a newcomer by now — so only a socket still holding its own seat leaves here.
+    if (peers.get(selfId) === ws) {
+      peers.delete(selfId);
+      for (const peer of peers.values()) sendJSON(peer, { type: 'peer-left', peerId: selfId });
+    }
+    // The creator's rights end with its socket (a room can outlive it with the joiner inside).
+    const ownMeta = roomMeta.get(key);
+    if (ownMeta && ownMeta.creatorWs === ws) ownMeta.creatorWs = null;
     // identity-guarded delete: stays correct even if a future async close handler interleaves
     if (rooms.get(key) === peers && peers.size === 0) {
       rooms.delete(key);
