@@ -480,8 +480,10 @@ describe('per-IP create/join attempt rate-limit', () => {
   let server: ChildProcess;
   beforeAll(async () => {
     // TRUST_PROXY=1 so clientIp() reads our fake X-Real-IP (the real prod path). A long window so the
-    // counter doesn't reset mid-test; a tiny MAX so we trip it in a few attempts.
-    server = await startServer(PORT, { TRUST_PROXY: '1', IP_RL_MAX: String(MAX), IP_RL_WINDOW_MS: '60000' });
+    // counter doesn't reset mid-test; a tiny MAX so we trip it in a few attempts. The attempts below
+    // are creates, which spend the create budget (IP_CREATE_RL_MAX); the guessable-join budget
+    // (IP_RL_MAX) and the split between the two are covered in invite-room-server.test.ts.
+    server = await startServer(PORT, { TRUST_PROXY: '1', IP_RL_MAX: String(MAX), IP_CREATE_RL_MAX: String(MAX), IP_RL_WINDOW_MS: '60000' });
   });
   afterAll(() => {
     server?.kill();

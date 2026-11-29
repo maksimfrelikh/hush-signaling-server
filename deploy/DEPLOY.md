@@ -40,7 +40,7 @@ journalctl -u hushsend-signaling -n 5 | grep '\[config\]'
 
 - **`TRUST_PROXY=1` and nginx's `proxy_set_header X-Real-IP $remote_addr;` are a pair.** Without
   both, every client looks like 127.0.0.1: the per-IP caps collapse into one bucket and the 4011
-  rate limit (loopback-exempt) switches itself off. The `[config]` line shows `trustProxy=on`.
+  rate limits (loopback-exempt) switch themselves off. The `[config]` line shows `trustProxy=on`.
 - nginx must proxy the WebSocket upgrade on `/ws` and keep `proxy_read_timeout` well above
   `PING_MS` (30 s).
 - The allowed browser Origins are in the code (`APPS` in `signaling-server.js`):

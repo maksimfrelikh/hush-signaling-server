@@ -21,15 +21,21 @@ apart on purpose — it is meant to end up under a different operator.
 
 ## Apps and rendezvous
 
-`filetransfer` (hushsend) — every room is *managed*: it expires 3 minutes after it comes into being if
-nobody connects (`room-closed`, close 4010, the code is freed), and create/join attempts are
-rate-limited per IP (60/min, close 4011).
+`filetransfer` (hushsend) — every room is *managed*: it expires a TTL after it comes into being if
+nobody connects (`room-closed`, close 4010, every name of the room is freed), and attempts are
+rate-limited per IP in two independent budgets (close 4011): joins by a guessable code — 4 digits or a
+word — 60/min (`IP_RL_MAX`); creates of any room and joins by token 120/min (`IP_CREATE_RL_MAX`).
 
-| codeType | Code | Seats | Used by |
-|---|---|---|---|
-| *(default)* | 4 digits, allocated by the server | a lobby of up to 8 (`FILETRANSFER_MAX_PEERS`); the TTL is an idle timeout | the room method |
-| `word` | one word of the EFF short list, allocated by the server | 1:1 | the words method |
-| `token` | 22 base64url characters (128 bits), **taken** by the client — join-or-create | 1:1 | link / QR and the codeless reconnect — indistinguishable to this server |
+| codeType | Code | Seats | TTL (default) | Used by |
+|---|---|---|---|---|
+| *(default)* | 4 digits, allocated by the server | a lobby of up to 8 (`FILETRANSFER_MAX_PEERS`) | 10.5 min, an idle timeout re-armed on each join (`ROOM_TTL_MS`) | the room method |
+| `word` | one word of the EFF short list, allocated by the server | 1:1 | 3 min from create (`WORD_ROOM_TTL_MS`) | the words method |
+| `token` | 22 base64url characters (128 bits), **taken** by the client — join-or-create | 1:1 | 3 min from the first arrival (`TOKEN_ROOM_TTL_MS`) | link / QR and the codeless reconnect — indistinguishable to this server |
+| `invite` | create only: a token **taken** by the client **plus** a word allocated by the server — two names of one room | 1:1 across both names | 10.5 min from create, never re-armed (`INVITE_ROOM_TTL_MS`) | an invite reachable by link / QR and by a spoken word |
+
+An unknown `codeType` is the 4-digit room (so a server without `invite` answers an invite create with a
+4-digit code). Words of word rooms and of invites come from one space: a word is never handed out twice
+while it names a room. `MAX_ROOMS` (10000) counts rooms, not names; `MAX_CONNS_PER_IP` is 64.
 
 `clipboard` (hushclip) — a shared-code mesh of one person's own devices: no TTL, no rate limit, no relay.
 
@@ -39,13 +45,21 @@ JSON text frames on `wss://<host>/ws?app=<id>&…`:
 
 - connect: `create=1[&codeType=word]` allocates a room; `room=<code>[&codeType=word|token]` joins one
   (a token room is created by its first arrival).
-- server → peer: `welcome {selfId, room, peers: [{id, joinedAt}]}`, `peer-joined {peerId, joinedAt}`,
+- invite: `create=1&codeType=invite&room=<token>` — the token in the shape of `codeType=token`
+  (otherwise 4001). The server allocates a free word and answers `welcome {room: <word>, peers: []}`.
+  The room is joined only by the existing paths: `room=<word>&codeType=word` or
+  `room=<token>&codeType=token` (which finds the invite room instead of opening a new one). A third
+  arrival by either name gets 4002. A token that already names a room → 4012; no free word → 4005.
+  Destroy (creator only), the TTL, and the last socket leaving free both names.
+- server → peer: `welcome {selfId, room, peers: [{id, joinedAt}]}`, `peer-joined {peerId, joinedAt[, via]}`,
   `peer-left {peerId}`, `room-closed {reason}`, `turn-credentials {urls, username, credential, ttl}`.
+  `via: 'word' | 'token'` — only in an invite room and only to its creator: which name the newcomer
+  used. A UX hint from an untrusted server, never something to authenticate by.
 - peer → server: `signal {to, data}` (delivered as `signal {from, data}` — the server sets `from`),
   `turn-request`, `destroy` (managed rooms).
 - close codes: 4000 unknown app · 4001 bad room · 4002 room full · 4003 origin not allowed · 4005 no
   free rooms / server busy · 4006 too many connections · 4007 too many from your network · 4008 rate
-  limit · 4009 room not found · 4010 expired · 4011 too many attempts.
+  limit · 4009 room not found · 4010 expired · 4011 too many attempts · 4012 token taken.
 
 The hushsend client validates every frame with zod (`src/types/protocol.ts` there). Client and server
 share no code on purpose, so **a protocol change lands in both repositories in the same pass.**
@@ -55,7 +69,7 @@ share no code on purpose, so **a protocol change lands in both repositories in t
 ```bash
 npm ci
 npm start                 # 127.0.0.1:8080; NODE_ENV≠production allows http://localhost:5173 (DEV_ORIGINS)
-npm test                  # integration tests: rooms, words, tokens, TURN credentials, a real relay
+npm test                  # integration tests: rooms, words, tokens, invites, TURN credentials, a real relay
 ```
 
 The relay test needs coturn's `turnserver` and `turnutils_uclient` on the PATH and skips without

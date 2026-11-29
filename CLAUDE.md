@@ -40,15 +40,16 @@ Node + `ws`) and the config of the TURN relay (`deploy/turn/`). Start with [READ
   relay, and granting one makes the host a TCP proxy for anyone who mints a credential from the
   public `/ws`. `check-template.sh` proves the refusal (442) and, as a negative control, that the
   same config without the line grants one; `install.sh` re-checks it on the host after a restart.
-- The managed-room rules (TTL until connected, 1:1 seat caps for word and token rooms, the per-IP
-  attempt limit, join-or-create token rooms) are explained in the header comments of
+- The managed-room rules (TTL until connected, 1:1 seat caps for word, token and invite rooms, the
+  invite room's two names — a token key plus a word in `aliases` — freed together, the two per-IP
+  attempt budgets, join-or-create token rooms) are explained in the header comments of
   `signaling-server.js`; keep those comments true when the code changes.
 
 ## Tests
 
-`npm test` — vitest over `tests/`: rooms, words, tokens, TURN credentials, and a real relay
+`npm test` — vitest over `tests/`: rooms, words, tokens, invites, TURN credentials, and a real relay
 (`turn-relay.test.ts` needs `turnserver` + `turnutils_uclient`; it skips without them unless
-`REQUIRE_RELAY_TEST=1`). Each file spawns its own server on a fixed loopback port (8091–8110, TURN
+`REQUIRE_RELAY_TEST=1`). Each file spawns its own server on a fixed loopback port (8091–8111, TURN
 3489) — keep new ones distinct, files run in parallel. `bash deploy/turn/check-template.sh` checks
 the TURN template against a real coturn. CI runs all of it on every push, against the coturn image
 netcup runs (`COTURN_IMAGE` in `deploy/turn/lib.sh`).
