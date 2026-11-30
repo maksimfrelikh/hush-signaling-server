@@ -31,13 +31,20 @@ word — 60/min (`IP_RL_MAX`); creates of any room and joins by token 120/min (`
 | codeType | Code | Seats | TTL (default) | Used by |
 |---|---|---|---|---|
 | *(default)* | 4 digits, allocated by the server | a lobby of up to 8 (`FILETRANSFER_MAX_PEERS`) | 10.5 min, an idle timeout re-armed on each join (`ROOM_TTL_MS`) | the room method |
-| `word` | one word of the EFF short list, allocated by the server | 1:1 | 3 min from create (`WORD_ROOM_TTL_MS`) | the words method |
-| `token` | 22 base64url characters (128 bits), **taken** by the client — join-or-create | 1:1 | 3 min from the first arrival (`TOKEN_ROOM_TTL_MS`) | link / QR and the codeless reconnect — indistinguishable to this server |
-| `invite` | create only: a token **taken** by the client **plus** a word allocated by the server — two names of one room | 1:1 across both names | 10.5 min from create, never re-armed (`INVITE_ROOM_TTL_MS`) | an invite reachable by link / QR and by a spoken word |
+| `word` | one word of the EFF short list, allocated by the server | 1:1 | 3 min from create (`WORD_ROOM_TTL_MS`) | creating: hushsend clients from before 2026-11-29 (today's client creates an invite instead); joining by `codeType=word` also reaches an invite's word |
+| `token` | 22 base64url characters (128 bits), **taken** by the client — join-or-create | 1:1 | 3 min from the first arrival (`TOKEN_ROOM_TTL_MS`) | the codeless reconnect, "Retry with relay", a link of a client from before 2026-11-29; a token join that names an invite finds the invite — indistinguishable to this server |
+| `invite` | create only: a token **taken** by the client **plus** a word allocated by the server — two names of one room | 1:1 across both names | 10.5 min from create, never re-armed (`INVITE_ROOM_TTL_MS`) | every invite of today's client — reachable by link / QR and by a spoken word; made beside a 4-digit room |
 
 An unknown `codeType` is the 4-digit room (so a server without `invite` answers an invite create with a
 4-digit code). Words of word rooms and of invites come from one space: a word is never handed out twice
 while it names a room. `MAX_ROOMS` (10000) counts rooms, not names; `MAX_CONNS_PER_IP` is 64.
+
+What this means in use (hushsend's branch `home-v2`, 2026-11-30): a computer's home creates an
+invite AND a 4-digit room as soon as the page is shown and keeps both sockets until somebody connects,
+the page goes, or its 10 minutes end. So one open desktop tab costs two sockets of `MAX_CONNS_PER_IP`
+and two creates of `IP_CREATE_RL_MAX` when it opens, and one word of the 1 296 for up to 10.5 minutes.
+The consequences for its users — and what a stranger can do within these limits — are in hushsend's
+README, § Risk 7.
 
 `clipboard` (hushclip) — a shared-code mesh of one person's own devices: no TTL, no rate limit, no relay.
 
@@ -73,6 +80,24 @@ JSON text frames on `wss://<host>/ws?app=<id>&…`:
 
 The hushsend client validates every frame with zod (`src/types/protocol.ts` there). Client and server
 share no code on purpose, so **a protocol change lands in both repositories in the same pass.**
+
+## Backlog
+
+Open server-side work, as of 2026-11-30 (found while hushsend's new home was built; its README
+§ Backlog links here):
+
+- **A per-IP cap on rooms that hold a word.** Every invite and every word room takes one of 1 296
+  words; the only per-IP bound today is `MAX_CONNS_PER_IP` (64), so about 21 addresses holding open
+  sockets leave no word, and every new invite gets 4005.
+- **IPv6 grouped by /64.** The per-IP limits count each IPv6 address apart, and a host usually has a
+  whole /64.
+- **Choose a free word when the random draw misses.** `allocateCode` draws `ALLOC_TRIES` (50) random
+  words and gives up; with most of the list taken it answers 4005 although words are free.
+- **Monitoring how many words are taken** (and rooms, against `MAX_ROOMS`) — nothing reports it.
+- **A kicked client that never answers the close keeps its connection slot** (its IP's count, the
+  server's total) until the WebSocket library gives up on the close handshake — about 30 s. Its seat
+  in the room is freed at once.
+- **No test of word exhaustion** (4005 when every word names a room).
 
 ## Run it
 

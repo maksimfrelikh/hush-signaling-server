@@ -65,3 +65,7 @@ on 2026-10-25 (vitest 5), the relay included.
 Deploys are the owner's: they run `deploy/deploy.sh` and `deploy/turn/install.sh` on the host. Write
 the change, say which command to run, and verify afterwards (`curl 127.0.0.1:8080/health`, the
 `[config]` line, `deploy/turn/verify-relay.sh`). Keep deploy/DEPLOY.md § 0 true for netcup.
+A change of a default that a host may have set explicitly in its `.env` gets a note in
+deploy/DEPLOY.md (as § 2.1 does for the invite update): an explicit value silently wins.
+
+Open server-side work is the Backlog section of README.md — the one list; nothing else tracks it.

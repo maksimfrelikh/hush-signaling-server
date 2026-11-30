@@ -12,8 +12,11 @@
 //         stops *accidental* collisions but is NOT unguessable — a scanner can enumerate the 10k
 //         space; the human SAS is what stops a MITM.
 //       · 'word' — the WORDS method. Strictly 1:1 (ONE_TO_ONE_MAX_PEERS) to serialize secret-word
-//         guessing; PAKE over the secret words authenticates.
-//       · 'token' — the link/QR method AND the codeless reconnect. A 128-bit token (unguessable,
+//         guessing; PAKE over the secret words authenticates. hushsend clients since 2026-11-29 only
+//         JOIN by word (reaching an invite, below); creating a word room is what older clients do.
+//       · 'token' — the link/QR method AND the codeless reconnect (and hushsend's "Retry with relay"
+//         rendezvous). Since 2026-11-29 a hushsend link is an invite's token, which a token join
+//         finds (below); a plain token room is what the reconnect, the retry and older clients take. A 128-bit token (unguessable,
 //         base64url) the CLIENT takes (join-or-create: the first arrival opens the room); strictly
 //         1:1 so a forwarded link still reaches a SINGLE receiver. Strangers can't enumerate/squat
 //         it — interloper-resistance is STRUCTURAL, not just rate-limited. What authenticates is
