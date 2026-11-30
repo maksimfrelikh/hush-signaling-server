@@ -11,9 +11,9 @@ meant to end up under a different operator. The static frontend and the nginx vh
 
 | | |
 |---|---|
-| Checkout | `/var/www/hush-signaling-server` — a git clone of this repo over https; `deploy.sh` deploys the branch it has checked out (§ 2) (the dev clones are on the owner's Mac and on laptop-server, `~/projects/hush-signaling-server`) |
+| Checkout | `/var/www/hush-signaling-server` — a git clone of this repo over https; `deploy.sh` deploys the branch it has checked out (§ 2) — `home-v2` since 2026-11-30 (`50e4085`), `main` before (the dev clones are on the owner's Mac and on laptop-server, `~/projects/hush-signaling-server`) |
 | Unit | `hushsend-signaling.service` = [`deploy/hushsend-signaling.service`](hushsend-signaling.service), runs as `root` (the whole box does — owner decision 2026-10-16), `/usr/bin/node` from NodeSource's `node_26.x` apt repo (Node 26 LTS; unattended-upgrades applies its releases and the unit was restarted with the last one — v26.13.0 on 2026-10-28 at 20:17 UTC; 24 before that, v22 at the move) |
-| Env | `/var/www/hush-signaling-server/.env`, mode 0600 — every variable is in [`.env.example`](../.env.example); `TRUST_PROXY=1`, `TURN_SECRET` set, `TURN_URLS=turn:turn.hushsend.frelikh.dev:3478`; whether it also sets any of the limits § 2.1 names is not recorded here — check before the invite update |
+| Env | `/var/www/hush-signaling-server/.env`, mode 0600 — every variable is in [`.env.example`](../.env.example); `TRUST_PROXY=1`, `TURN_SECRET` set, `TURN_URLS=turn:turn.hushsend.frelikh.dev:3478`; since 2026-11-30 also `ROOM_TTL_MS=630000`, `MAX_CONNS_PER_IP=64`, `MAX_ROOMS=10000` and `IP_RL_MAX=60` (§ 2.1) |
 | Listens | `127.0.0.1:8080` only; nginx's `hushsend` vhost proxies `/ws` and `/health` to it with `X-Real-IP` (template: hushsend `deploy/nginx.conf.example`) |
 | TURN | the Docker container `hushsend-turn` — coturn's official image (`COTURN_IMAGE` in [`turn/lib.sh`](turn/lib.sh)), host network, restarted by Docker — reading `/etc/hushsend-turn/turnserver.conf` rendered from [`deploy/turn/`](turn/) by `install.sh` (§ 4.3, a new host: `/etc/hushsend-turn/turn.env` written from `turn.env.example`, `RELAY_IP=62.83.23.26`, **no `EXTERNAL_IP`** — the public address is on the interface) — `turn:` on 3478, UDP relays on 49160–49200, no `turns:`, no log file. IPv4 only (`listening-ip=0.0.0.0`, `relay-ip`), so `turn.hushsend.frelikh.dev` is an A record without AAAA. Until 2026-11-22 it was the distro's `coturn.service` (Ubuntu's coturn 4.6.1, which gets no security fixes); the move: `systemctl stop coturn` → `install.sh` → `apt-get purge coturn` |
 | ufw | 80/443 tcp (nginx), 3478 tcp+udp (TURN), 49160–49200 udp (relay range); no router/NAT |
@@ -89,6 +89,13 @@ After `deploy.sh` the `[config]` line must show `roomTtlMs=630000 inviteRoomTtlM
 maxConnsPerIp=64 maxRooms=10000 ipRlMax=60/60000ms ipCreateRlMax=120/60000ms` (or the values the host
 chose on purpose). Rolling back to `main` needs no `.env` change either: the old code ignores the two
 new variables, and with none of the four set it runs on its own old defaults.
+
+**Done on netcup 2026-11-30** (the invite update, branch `home-v2` @ `50e4085`): the `.env` set the old
+values explicitly — `ROOM_TTL_MS=180000`, `MAX_CONNS_PER_IP=20`, `MAX_ROOMS=2000`; they were raised to
+630000 / 64 / 10000 (the previous file is `.env.bak-2026-11-30` beside it); `IP_RL_MAX=60`,
+`WORD_ROOM_TTL_MS` and `TOKEN_ROOM_TTL_MS` were left. The `[config]` line afterwards matched the one
+above, and `/health` answered ok. To go back: switch the checkout to `main` and run `deploy.sh` —
+after hushsend's frontend has gone back; the raised values may stay.
 
 ## 3. Restart without a password
 

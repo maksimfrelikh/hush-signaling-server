@@ -44,7 +44,8 @@ invite AND a 4-digit room as soon as the page is shown and keeps both sockets un
 the page goes, or its 10 minutes end. So one open desktop tab costs two sockets of `MAX_CONNS_PER_IP`
 and two creates of `IP_CREATE_RL_MAX` when it opens, and one word of the 1 296 for up to 10.5 minutes.
 The consequences for its users — and what a stranger can do within these limits — are in hushsend's
-README, § Risk 7.
+README, § Risk 7. The live deployment runs this code since 2026-11-30 (branch `home-v2`;
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md) § 0 and § 2.1 — what changed in its `.env`).
 
 `clipboard` (hushclip) — a shared-code mesh of one person's own devices: no TTL, no rate limit, no relay.
 
