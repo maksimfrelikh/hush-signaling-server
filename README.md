@@ -39,13 +39,13 @@ An unknown `codeType` is the 4-digit room (so a server without `invite` answers 
 4-digit code). Words of word rooms and of invites come from one space: a word is never handed out twice
 while it names a room. `MAX_ROOMS` (10000) counts rooms, not names; `MAX_CONNS_PER_IP` is 64.
 
-What this means in use (hushsend's branch `home-v2`, 2026-11-30): a computer's home creates an
+What this means in use (hushsend's new home, live since 2026-11-30): a computer's home creates an
 invite AND a 4-digit room as soon as the page is shown and keeps both sockets until somebody connects,
 the page goes, or its 10 minutes end. So one open desktop tab costs two sockets of `MAX_CONNS_PER_IP`
 and two creates of `IP_CREATE_RL_MAX` when it opens, and one word of the 1 296 for up to 10.5 minutes.
 The consequences for its users — and what a stranger can do within these limits — are in hushsend's
-README, § Risk 7. The live deployment runs this code since 2026-11-30 (branch `home-v2`;
-[`deploy/DEPLOY.md`](deploy/DEPLOY.md) § 0 and § 2.1 — what changed in its `.env`).
+README, § Risk 7. The live deployment runs this code since 2026-11-30 (from `main` since 2026-12-10, from branch
+`home-v2` before its merge; [`deploy/DEPLOY.md`](deploy/DEPLOY.md) § 0 and § 2.1 — what changed in its `.env`).
 
 `clipboard` (hushclip) — a shared-code mesh of one person's own devices: no TTL, no rate limit, no relay.
 

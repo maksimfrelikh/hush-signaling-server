@@ -11,7 +11,7 @@ meant to end up under a different operator. The static frontend and the nginx vh
 
 | | |
 |---|---|
-| Checkout | `/var/www/hush-signaling-server` — a git clone of this repo over https; `deploy.sh` deploys the branch it has checked out (§ 2) — `home-v2` since 2026-11-30 (`50e4085`), `main` before (the dev clones are on the owner's Mac and on laptop-server, `~/projects/hush-signaling-server`) |
+| Checkout | `/var/www/hush-signaling-server` — a git clone of this repo over https; `deploy.sh` deploys the branch it has checked out (§ 2) — `main` @ `948767a` since 2026-12-10, when `home-v2` was merged into it (`home-v2` @ `50e4085` from 2026-11-30, `main` before; the code running is still the `50e4085` deployed on 2026-11-30 — the commits after it change documents only, so the service was not restarted); `.env.bak-2026-11-30` lies in it untracked (§ 2.1). The dev clones are on the owner's Mac and on laptop-server, `~/projects/hush-signaling-server` |
 | Unit | `hushsend-signaling.service` = [`deploy/hushsend-signaling.service`](hushsend-signaling.service), runs as `root` (the whole box does — owner decision 2026-10-16), `/usr/bin/node` from NodeSource's `node_26.x` apt repo (Node 26 LTS; unattended-upgrades applies its releases and the unit was restarted with the last one — v26.13.0 on 2026-10-28 at 20:17 UTC; 24 before that, v22 at the move) |
 | Env | `/var/www/hush-signaling-server/.env`, mode 0600 — every variable is in [`.env.example`](../.env.example); `TRUST_PROXY=1`, `TURN_SECRET` set, `TURN_URLS=turn:turn.hushsend.frelikh.dev:3478`; since 2026-11-30 also `ROOM_TTL_MS=630000`, `MAX_CONNS_PER_IP=64`, `MAX_ROOMS=10000` and `IP_RL_MAX=60` (§ 2.1) |
 | Listens | `127.0.0.1:8080` only; nginx's `hushsend` vhost proxies `/ws` and `/health` to it with `X-Real-IP` (template: hushsend `deploy/nginx.conf.example`) |
@@ -87,15 +87,20 @@ grep -nE '^(ROOM_TTL_MS|INVITE_ROOM_TTL_MS|MAX_CONNS_PER_IP|MAX_ROOMS|IP_RL_MAX|
 
 After `deploy.sh` the `[config]` line must show `roomTtlMs=630000 inviteRoomTtlMs=630000
 maxConnsPerIp=64 maxRooms=10000 ipRlMax=60/60000ms ipCreateRlMax=120/60000ms` (or the values the host
-chose on purpose). Rolling back to `main` needs no `.env` change either: the old code ignores the two
+chose on purpose). Rolling back to the code before it (`09f4efa`) needs no `.env` change either: the old code ignores the two
 new variables, and with none of the four set it runs on its own old defaults.
 
 **Done on netcup 2026-11-30** (the invite update, branch `home-v2` @ `50e4085`): the `.env` set the old
 values explicitly — `ROOM_TTL_MS=180000`, `MAX_CONNS_PER_IP=20`, `MAX_ROOMS=2000`; they were raised to
 630000 / 64 / 10000 (the previous file is `.env.bak-2026-11-30` beside it); `IP_RL_MAX=60`,
 `WORD_ROOM_TTL_MS` and `TOKEN_ROOM_TTL_MS` were left. The `[config]` line afterwards matched the one
-above, and `/health` answered ok. To go back: switch the checkout to `main` and run `deploy.sh` —
-after hushsend's frontend has gone back; the raised values may stay.
+above, and `/health` answered ok. **2026-12-10:** `home-v2` was merged into `main` (a fast-forward,
+`09f4efa..948767a`) and the checkout switched to `main` @ `948767a` — the same code, no restart; the
+`.env` unchanged, `.env.bak-2026-11-30` still beside it, untracked. To go back to the server before
+the invite update: after hushsend's frontend has gone back (its README, § Deploy notes),
+`git -C /var/www/hush-signaling-server switch --detach 09f4efa`, `npm ci --omit=dev`, restart the
+unit and check `/health` and the `[config]` line — `deploy.sh` pulls, which a detached checkout
+cannot; the raised values may stay. Forward again: `git switch main` and `deploy.sh`.
 
 ## 3. Restart without a password
 
